@@ -1,0 +1,12 @@
+node_modules/
+data/
+.env*
+!.env.example
+*.log
+data/token.json
+deploy-escrow/deployed.json
+web/.next/
+web/out/
+*.tsbuildinfo
+konten-x/
+cli/dist/

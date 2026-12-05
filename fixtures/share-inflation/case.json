@@ -1,0 +1,1 @@
+{"condition":{"template":"invariant","left":"totalAssets()","op":">=","right":"totalShares()"},"scenarioEth":"5"}
