@@ -255,13 +255,9 @@ export function createApp(o = {}) {
   });
 
   // The requester's wallet sent the lock; the app reads it back from the chain before the work starts.
-  on("POST", "/api/tasks/:id/lock/confirm", async (req, res, b, url, prm) => {
-    const me = must(req); const t = task(prm.id);
-    if (!same(me, t.requester)) throw fail(403, "not your task");
-    if (t.state !== "approved") throw fail(409, "this task is not waiting for a lock");
-    if (!chain) throw fail(503, "chain reads are off on this server");
-    if (!/^0x[0-9a-f]{64}$/i.test(b.txHash || "")) throw fail(400, "txHash required");
-    const r = await chain.eventIn(b.txHash, "Locked", t.id);
+  // Checks a Locked event against the task and moves it to working. Used by the wallet's report and by the chain scan.
+  async function confirmLock(t, txHash, by) {
+    const r = await chain.eventIn(txHash, "Locked", t.id);
     if (r.pending) throw fail(409, "the transaction is not mined yet; try again in a few seconds");
     if (r.failed || r.missing) throw fail(422, "that transaction did not lock this task");
     const e = r.ev;
@@ -274,10 +270,33 @@ export function createApp(o = {}) {
     const want = Number(block.timestamp) + t.deadline_hours * 3600;
     if (Math.abs(Number(e.expiry) - want) > 2 * 3600) problems.push("expiry does not match the deadline");
     if (problems.length) throw fail(422, problems.join("; "));
-    setState(t.id, "working", { lock_tx: b.txHash, expiry: Number(e.expiry) });
-    event(t.id, "locked", me, { tx: b.txHash });
+    setState(t.id, "working", { lock_tx: txHash, expiry: Number(e.expiry) });
+    event(t.id, "locked", by, { tx: txHash });
+  }
+
+  on("POST", "/api/tasks/:id/lock/confirm", async (req, res, b, url, prm) => {
+    const me = must(req); const t = task(prm.id);
+    if (!same(me, t.requester)) throw fail(403, "not your task");
+    if (t.state !== "approved") throw fail(409, "this task is not waiting for a lock");
+    if (!chain) throw fail(503, "chain reads are off on this server");
+    // no hash: look the lock up on chain (the wallet sent it but the page never heard back)
+    const hash = b.txHash || await chain.findLock(t.id);
+    if (!/^0x[0-9a-f]{64}$/i.test(hash || "")) throw fail(404, "no lock for this task found on chain yet");
+    await confirmLock(t, hash, me);
     return { task: pub(task(t.id)) };
   });
+
+  // Tasks whose lock is on chain but was never reported: pick them up from the chain.
+  async function syncLocks(log = () => {}) {
+    if (!chain) return;
+    for (const t of q("select * from tasks where state = 'approved' and deal_id is not null").all()) {
+      try {
+        if ((await chain.deal(t.id)).state !== "locked") continue;
+        const hash = await chain.findLock(t.id);
+        if (hash) { await confirmLock(t, hash, "chain"); log(`lock picked up from chain for ${t.id}`); }
+      } catch (e) { log(`lock sync ${t.id}: ${e.message}`); }
+    }
+  }
 
   on("POST", "/api/tasks/:id/cancel", async (req, res, b, url, prm) => {
     const me = must(req); const t = task(prm.id);
@@ -485,7 +504,7 @@ export function createApp(o = {}) {
     } finally { settling = false; }
   }
 
-  return { handle, db, cfg, settleStuck, close: () => db.close() };
+  return { handle, db, cfg, settleStuck, syncLocks, close: () => db.close() };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -493,5 +512,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const port = Number(env.APP_PORT || 3700);
   http.createServer(app.handle).listen(port, env.APP_HOST || "127.0.0.1", () => console.log(`${app.cfg.brand} app on :${port}`));
   // payouts are sent by hand from the task page; AUTO_PAY=1 retries them here once the arbiter signer has gas
+  setInterval(() => app.syncLocks(console.log).catch(() => {}), 30_000).unref();
   if (env.AUTO_PAY === "1") setInterval(() => app.settleStuck(console.log).catch(() => {}), 60_000).unref();
 }

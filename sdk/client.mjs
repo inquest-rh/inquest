@@ -72,7 +72,10 @@ export class Client {
     let last;
     let nonce = await this.nonce();
     for (const tx of lock.txs) { last = await (await this.wallet.sendTransaction({ to: tx.to, data: tx.data, nonce: nonce++ })).wait(); }
-    return this.api("POST", `/api/tasks/${id}/lock/confirm`, { txHash: last.hash });
+    for (let i = 0; ; i++) {
+      try { return await this.api("POST", `/api/tasks/${id}/lock/confirm`, { txHash: last.hash }); }
+      catch (e) { if (i >= 10 || !/not mined/.test(e.message)) throw e; await new Promise((r) => setTimeout(r, 3000)); }
+    }
   }
 
   /** The requester opens what the arbiter saw in each run. */

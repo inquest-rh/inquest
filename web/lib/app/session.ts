@@ -28,8 +28,16 @@ let booted = false;
 export function boot() {
   if (booted) return; booted = true;
   Promise.all([api<Config>("GET", "/api/config").catch(() => null), api<{ address: string | null }>("GET", "/api/auth/session").catch(() => ({ address: null }))])
-    .then(([cfg, s]) => set({ ready: true, cfg, address: s.address }));
-  window.ethereum?.on?.("accountsChanged", () => { client = null; signer = null; set({ unlocked: false }); });
+    .then(async ([cfg, s]) => {
+      set({ ready: true, cfg, address: s.address });
+      // signed in earlier with another account than the one the wallet has selected now: drop the old session
+      const acc: string[] = await window.ethereum?.request({ method: "eth_accounts" }).catch(() => []) ?? [];
+      if (s.address && acc[0] && acc[0].toLowerCase() !== s.address.toLowerCase()) await signOut();
+    });
+  window.ethereum?.on?.("accountsChanged", (acc: string[]) => {
+    client = null; signer = null; set({ unlocked: false });
+    if (state.address && acc?.[0]?.toLowerCase() !== state.address.toLowerCase()) void signOut();
+  });
 }
 
 async function getSigner(pick = false) {

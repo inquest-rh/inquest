@@ -43,6 +43,17 @@ export function createChain({ rpcUrl, chainId, escrow, usdg }) {
     return { missing: true };
   }
 
+  // The lock transaction for this deal, found from the chain alone (for when the wallet never reported it back)
+  async function findLock(taskId, back = 400_000, step = 50_000) {
+    const topics = [iface.getEvent("Locked").topicHash, dealId(taskId)];
+    const head = await provider.getBlockNumber();
+    for (let to = head; to > head - back; to -= step) {
+      const logs = await provider.getLogs({ address: escrow, topics, fromBlock: Math.max(0, to - step + 1), toBlock: to });
+      if (logs.length) return logs[logs.length - 1].transactionHash;
+    }
+    return null;
+  }
+
   async function fee() { return Number(await esc.feeBps()); }
   async function now() { return Number((await provider.send("eth_getBlockByNumber", ["latest", false])).timestamp); } // uncached
 
@@ -56,5 +67,5 @@ export function createChain({ rpcUrl, chainId, escrow, usdg }) {
   const refundTx = (taskId) => ({ to: escrow, data: iface.encodeFunctionData("refund", [dealId(taskId)]), label: "Refund bounty" });
   const releaseTx = (taskId, attempt, exploit, signature) => ({ to: escrow, data: iface.encodeFunctionData("release", [dealId(taskId), attempt, exploit, signature]), label: "Release bounty" });
 
-  return { provider, deal, eventIn, fee, now, lockTxs, refundTx, releaseTx, escrow, usdg };
+  return { provider, deal, eventIn, findLock, fee, now, lockTxs, refundTx, releaseTx, escrow, usdg };
 }
